@@ -1,0 +1,14 @@
+{
+  "name": "tickerdesk",
+  "owner": { "name": "brownplaya239" },
+  "metadata": {
+    "description": "Claude Code plugins from the smid-scanner / tickerdesk.io research system."
+  },
+  "plugins": [
+    {
+      "name": "trading-skills",
+      "source": "./plugins/trading-skills",
+      "description": "SMID-cap momentum trading skills: breakout grading, VCP setups, momentum screens, smart-money footprint, market regime, trade plans, edge audit."
+    }
+  ]
+}

@@ -33,6 +33,18 @@ To get the public report data the site shows (no token needed):
 uv run scripts/r2_sync.py pull-public
 ```
 
+## Claude Code plugin
+
+`plugins/trading-skills/` packages the trading methods as Claude Code skills
+(breakout grading, VCP setups, momentum screens, insider/volume footprint,
+market regime, trade plans, edge audit). To install it in Claude Code:
+
+```
+/plugin install trading-skills --marketplace brownplaya239/smid-scanner
+```
+
+Details: [`plugins/trading-skills/README.md`](plugins/trading-skills/README.md).
+
 ## Checks
 
 These run automatically on every pull request (`.github/workflows/ci.yml`):

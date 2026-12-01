@@ -14,7 +14,7 @@ on-demand ad-hoc ticker research, published to a GitHub Pages site.
 | SMID Setup Builder | `setup_builder.py` | EOD pre-breakout VCP watchlist (volume dry-up + coiling base). |
 | IWM Setup Builder | `setup_builder.py --iwm` | Same, Russell 2000 universe. |
 | QM Monthly Gainers | `momentum_scanner.py` | Qullamaggie's biggest 1-month gainers — top 2% by 1-mo gain, ADR%≥5, $100M+ dollar volume. Pure data table. |
-| Stockbee Weekly 20% | `momentum_scanner.py` | Every liquid name up 20%+ in the last 5 trading days. Pure data table. |
+| Stockbee Weekly 20% | `momentum_scanner.py` | Every liquid name up 15%+ in the last 5 trading days (`STOCKBEE_WEEKLY_THRESHOLD`, relaxed from 20%; 20%+ names flagged). Pure data table. |
 | Ad-Hoc Lookup | `scanner.py --ticker SYM` | On-demand 5-page one-pager for any ticker (setup + insider + institutional + volume intelligence). |
 
 The scanner/setup-builder reports use Claude for analysis (Sonnet 5.5 for the
@@ -79,6 +79,7 @@ The worker's holiday table must match `exchange_calendar.py` (tested).
 | `docs/index.html` | GitHub Pages site — 7 tabs, manifest-driven, inline PDF viewer |
 | `docs/analytics.js` | PostHog visitor analytics, off until `TD_POSTHOG_KEY` is set; every page loads it. Events, privacy rules, setup: `docs_dev/ANALYTICS.md` |
 | `cloudflare-worker/worker.js` | Cloudflare Worker — web form → triggers `ticker-lookup.yml` |
+| `plugins/trading-skills/` | Claude Code plugin: the trading methods as skills, plus `scripts/trading_metrics.py` (standalone ports of the scanner metrics). Listed by the repo marketplace `.claude-plugin/marketplace.json`. When a threshold changes in `scanner.py`, `setup_builder.py`, `momentum_scanner.py`, `volume_intelligence.py`, `insider_activity.py` or `macro_context.py`, update the matching skill and the script. |
 
 ---
 
