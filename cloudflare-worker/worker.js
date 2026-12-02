@@ -108,6 +108,9 @@ function etMarketPhase() {
 //                    length-checked (X weighting, links = 23) and saved to
 //                    the record, which the post job uses instead
 //   Reject        -> modal for an optional reason; rejects the deployment
+// Auto mode (rec.mode "veto", SOCIAL_AUTO=1, nothing on hold): nothing waits
+// on a deployment. The post job polls the record and posts at rec.post_at
+// unless it reads "rejected"; "Post now" sets "approved" to skip the wait.
 // Every request is verified against SLACK_SIGNING_SECRET, and only Slack
 // users listed in SLACK_APPROVERS can decide. Secrets: SLACK_BOT_TOKEN,
 // SLACK_SIGNING_SECRET (worker secrets); GitHub calls reuse env.PAT.
@@ -210,13 +213,18 @@ function reviewBlocks(rec, withButtons, footer) {
     text: "*" + rec.kind + "* · " + rec.date + ": " + rec.status_line } }];
   if (rec.review && rec.review.length) {
     blocks.push({ type: "section", text: { type: "mrkdwn",
-      text: "*Check before approving:*\n" + rec.review.map(function (m) {
+      text: (rec.mode === "veto" ? "*Unusual, but posting unless you reject:*\n"
+        : "*Check before approving:*\n") + rec.review.map(function (m) {
         return "• " + slackEsc(m); }).join("\n") } });
   }
   blocks.push({ type: "section", text: { type: "mrkdwn",
     text: "```" + slackEsc(rec.text) + "```" +
       (rec.edited_by ? "\n_Edited by <@" + rec.edited_by + "> · " +
         xLen(rec.text) + "/280_" : "") } });
+  if (rec.reply) {
+    blocks.push({ type: "section", text: { type: "mrkdwn",
+      text: "*Reply under it, with the link:*\n```" + slackEsc(rec.reply) + "```" } });
+  }
   if (rec.card_url) {
     blocks.push({ type: "image", image_url: rec.card_url,
                   alt_text: String(rec.alt || rec.kind).slice(0, 1900) });
@@ -224,7 +232,9 @@ function reviewBlocks(rec, withButtons, footer) {
   if (withButtons) {
     blocks.push({ type: "actions", elements: [
       { type: "button", action_id: "td_approve", style: "primary",
-        text: { type: "plain_text", text: "Approve Post" }, value: rec.run_id },
+        text: { type: "plain_text",
+                text: rec.mode === "veto" ? "Post now" : "Approve Post" },
+        value: rec.run_id },
       { type: "button", action_id: "td_edit",
         text: { type: "plain_text", text: "Edit Caption" }, value: rec.run_id },
       { type: "button", action_id: "td_reject", style: "danger",
@@ -285,8 +295,9 @@ async function approveFlow(env, run, user) {
     await reviewThread(env, rec, "Already " + rec.status + ".");
     return;
   }
-  const err = await decideDeployment(env, run, "approved",
-    "Approved in Slack" + (rec.edited_by ? " (caption edited)" : ""));
+  // auto mode: no deployment waits; the post job reads the record
+  const err = rec.mode === "veto" ? null : await decideDeployment(env, run,
+    "approved", "Approved in Slack" + (rec.edited_by ? " (caption edited)" : ""));
   if (err) {
     await reviewThread(env, rec, "Couldn't approve: " + err);
     return;
@@ -301,8 +312,8 @@ async function approveFlow(env, run, user) {
 async function rejectFlow(env, run, user, reason) {
   const rec = await reviewGet(env, run);
   if (!rec || rec.status !== "pending") return;
-  const err = await decideDeployment(env, run, "rejected",
-    "Rejected in Slack" + (reason ? ": " + reason : ""));
+  const err = rec.mode === "veto" ? null : await decideDeployment(env, run,
+    "rejected", "Rejected in Slack" + (reason ? ": " + reason : ""));
   if (err) {
     await reviewThread(env, rec, "Couldn't reject: " + err);
     return;
@@ -477,16 +488,20 @@ const SOCIAL_LINKS = {
 // dispatches social_post.yml for each kind due then. The workflow's
 // publishing gate blocks stale/holiday/duplicate posts, so an early or
 // double fire can't publish bad data. Days: 1=Mon .. 5=Fri.
+// Slots on the same day sit at least 60 min apart (test_social.py checks):
+// X halves the score of each extra post from one account in the same feed
+// load. Until 2026-12 some were 15 min apart (levels/earnings_week,
+// stockbee/qm). x_post.py also holds any post until 60 min after the last.
 const SOCIAL_SCHEDULE = [
+  { at: "07:15", days: [1],             kind: "earnings_week" },
   { at: "08:15", days: [1, 2, 3, 4, 5], kind: "levels" },
-  { at: "08:30", days: [1],             kind: "earnings_week" },
   { at: "12:30", days: [1, 2, 3, 4, 5], kind: "flow" },
   { at: "16:45", days: [2, 3, 4, 5],    kind: "earnings_receipt" },
-  { at: "17:15", days: [1, 2, 3, 4],    kind: "earnings_preview" },
-  { at: "18:15", days: [1, 5],          kind: "stockbee" },
-  { at: "18:30", days: [1, 5],          kind: "qm" },
-  { at: "20:15", days: [1, 2, 3, 4, 5], kind: "callouts" },
-  { at: "20:45", days: [5],             kind: "weekly_recap" },
+  { at: "17:45", days: [1, 2, 3, 4],    kind: "earnings_preview" },
+  { at: "18:45", days: [1, 5],          kind: "stockbee" },
+  { at: "19:45", days: [1, 5],          kind: "qm" },
+  { at: "20:45", days: [1, 2, 3, 4, 5], kind: "callouts" },
+  { at: "21:45", days: [5],             kind: "weekly_recap" },
 ];
 
 // Evening jobs the worker starts on time. GitHub's own schedule runs

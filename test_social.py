@@ -1,6 +1,7 @@
 """Social post pipeline: X length counting, caption fitting, and the
 publishing gate. Placeholder tickers only (AAA/BBB)."""
 
+import itertools
 import json
 import os
 import sys
@@ -107,10 +108,10 @@ class Captions(unittest.TestCase):
         }
         f = {"names": [n], "date": x_post._now_et().date().isoformat(), "body": [["AAA"]]}
         with mock.patch.object(x_post, "_log_rows", return_value=[]):
-            _, review = x_post.gate("earnings_preview", f, "t", False)
+            _, review, _ = x_post.gate("earnings_preview", f, "t", False)
             self.assertFalse([r for r in review if "AAA" in r], review)
             n2 = dict(n, implied_event=24.0)
-            _, review = x_post.gate("earnings_preview", dict(f, names=[n2]), "t", False)
+            _, review, _ = x_post.gate("earnings_preview", dict(f, names=[n2]), "t", False)
             self.assertTrue([r for r in review if "AAA priced move" in r], review)
 
 
@@ -130,26 +131,32 @@ class Gate(unittest.TestCase):
         }
 
     def test_empty_card_blocks(self):
-        blocks, _ = x_post.gate("stockbee", {"body": [], "date": "x"}, "t", False)
+        blocks, _, _ = x_post.gate("stockbee", {"body": [], "date": "x"}, "t", False)
         self.assertIn("card has no rows", blocks)
 
     def test_stale_blocks_only_when_scheduled(self):
         f = self._mom(date="2000-01-03")
-        blocks, review = x_post.gate("stockbee", f, "t", False)
+        blocks, review, _ = x_post.gate("stockbee", f, "t", False)
         self.assertTrue(any("run is 2000-01-03" in r for r in review))
-        blocks, _ = x_post.gate("stockbee", f, "t", True)
+        blocks, _, _ = x_post.gate("stockbee", f, "t", True)
         self.assertTrue(any("run is 2000-01-03" in b for b in blocks))
 
-    def test_extreme_momentum_needs_review(self):
-        _, review = x_post.gate("stockbee", self._mom("+450%"), "t", False)
-        self.assertTrue(any("split" in r for r in review))
+    def test_extreme_momentum_is_held_for_a_person(self):
+        # a split can fake a +450% week: wrong numbers wait even in auto mode
+        _, review, hold = x_post.gate("stockbee", self._mom("+450%"), "t", False)
+        self.assertTrue(any("split" in r for r in hold))
+        self.assertTrue(set(hold) <= set(review))  # still shown in Slack
+
+    def test_stale_manual_run_is_held(self):
+        _, _, hold = x_post.gate("stockbee", self._mom(date="2000-01-03"), "t", False)
+        self.assertTrue(any("run is 2000-01-03" in h for h in hold))
 
     def test_duplicate_caption_blocks(self):
         import hashlib
 
         h = hashlib.sha1(b"same").hexdigest()
         with mock.patch.object(x_post, "_log_rows", return_value=[{"text_sha1": h}]):
-            blocks, _ = x_post.gate("stockbee", self._mom(), "same", False)
+            blocks, _, _ = x_post.gate("stockbee", self._mom(), "same", False)
         self.assertIn("identical caption already posted", blocks)
 
     def test_big_print_needs_review(self):
@@ -158,8 +165,9 @@ class Gate(unittest.TestCase):
             "generated": None,
             "body": [["AAA Oct 2 $9P", "Puts", "$210.0M", "2", "3x"]],
         }
-        _, review = x_post.gate("flow", f, "t", False)
+        _, review, hold = x_post.gate("flow", f, "t", False)
         self.assertTrue(any("hedge" in r for r in review))
+        self.assertEqual(hold, [])  # unusual but real: posts on the timer
 
 
 class SlackPreview(unittest.TestCase):
@@ -275,10 +283,37 @@ class SlackReview(unittest.TestCase):
         self.assertEqual(key, "social_reviews/7.json")
         self.assertEqual((rec["status"], rec["ts"]), ("pending", "1.2"))
 
-    def test_dry_run_and_auto_have_no_buttons(self):
-        for env in ({"SOCIAL_DRY_RUN": "true"}, {"SOCIAL_DRY_RUN": "false", "SOCIAL_AUTO": "1"}):
-            _, posted, _ = self._run(self._b(), env)
-            self.assertFalse(any(bl["type"] == "actions" for bl in posted[0][1]["blocks"]), env)
+    def test_dry_run_has_no_buttons(self):
+        _, posted, _ = self._run(self._b(), {"SOCIAL_DRY_RUN": "true"})
+        self.assertFalse(any(bl["type"] == "actions" for bl in posted[0][1]["blocks"]))
+
+    def test_auto_draft_posts_unless_rejected(self):
+        b = self._b(rendered="2026-12-02T17:30:00+00:00", reply="Every print: x")
+        with mock.patch.object(x_post, "supersede_older"):
+            _, posted, saved = self._run(b, {"SOCIAL_DRY_RUN": "false", "SOCIAL_AUTO": "1"})
+        rec = saved[0][1]
+        self.assertEqual((rec["mode"], rec["status"]), ("veto", "pending"))
+        self.assertEqual(rec["post_at"], "2026-12-02T18:00:00+00:00")
+        self.assertIn("posts at 1:00 PM ET unless you reject it", rec["status_line"])
+        dump = json.dumps(posted[0][1]["blocks"])
+        self.assertIn("Post now", dump)
+        self.assertIn("Every print: x", dump)  # the link reply is shown too
+
+    def test_auto_mode_holds_only_possibly_wrong_numbers(self):
+        env = {"SOCIAL_DRY_RUN": "false", "SOCIAL_AUTO": "1"}
+        unusual = self._b(review=["AAA $210M premium"], hold=[])
+        held = self._b(
+            review=["AAA +450% — confirm no split"], hold=["AAA +450% — confirm no split"]
+        )
+        with mock.patch.object(x_post, "supersede_older"):
+            _, posted, saved = self._run(unusual, env)
+            self.assertEqual(saved[0][1]["mode"], "veto")
+            self.assertIn("posting unless you reject", json.dumps(posted[0][1]["blocks"]))
+            _, posted, saved = self._run(held, env)
+        self.assertEqual(saved[0][1]["mode"], "approve")
+        dump = json.dumps(posted[0][1]["blocks"])
+        self.assertIn("Approve Post", dump)
+        self.assertIn("Check before approving", dump)
 
     def test_blocked_posts_note_without_record(self):
         _, posted, saved = self._run(self._b(blocks=["stale"]), {"SOCIAL_DRY_RUN": "false"})
@@ -350,6 +385,265 @@ class SlackReview(unittest.TestCase):
         txt = json.dumps(x_post.review_blocks(rec, True))
         self.assertIn("Edited by <@U1>", txt)
         self.assertIn("/280", txt)
+
+    def test_stale_draft_of_any_kind_expires(self):
+        import r2_sync
+
+        old = "2000-01-01T00:00:00+00:00"
+        recs = {
+            "social_reviews/4.json": {
+                "run_id": "4",
+                "kind": "levels",
+                "status": "pending",
+                "rendered": old,
+                "channel": "C1",
+                "ts": "1.4",
+                "date": "d",
+                "text": "t",
+                "status_line": "w",
+                "run_url": "u",
+            },
+            # no render time: never expired by age
+            "social_reviews/5.json": {"run_id": "5", "kind": "qm", "status": "pending"},
+        }
+        updated = []
+        env = {"GITHUB_TOKEN": "t", "GITHUB_REPOSITORY": "o/r", "CLOUDFLARE_API_TOKEN": "c"}
+        with (
+            mock.patch.dict(os.environ, env),
+            mock.patch.object(r2_sync, "list_keys", lambda p: list(recs)),
+            mock.patch.object(r2_sync, "get_json", lambda k: dict(recs[k])),
+            mock.patch.object(r2_sync, "put_json", lambda k, o: updated.append((k, o["status"]))),
+            mock.patch("urllib.request.urlopen", mock.MagicMock()),
+            mock.patch.object(x_post, "_slack_api", lambda m, b: {"ok": True}),
+        ):
+            x_post.supersede_older("flow", "9")
+        self.assertEqual(updated, [("social_reviews/4.json", "expired")])
+
+
+class LinkReply(unittest.TestCase):
+    """The site link goes in a reply under the post: in X's ranking a link
+    click scores below a plain click and takes the reader off X."""
+
+    FLOW = {
+        "day": "2026-12-02",
+        "body": [
+            ["AAA Oct 2 $10C", "Calls", "$9.0M", "3", "5x"],
+            ["BBB Oct 2 $9P", "Puts", "$7.0M", "3", "3x"],
+        ],
+    }
+    MOM = {
+        "which": "stockbee",
+        "count": 12,
+        "new": [],
+        "date": "2026-12-02",
+        "body": [["AAA", "$10.00", "+40%", "6.0%", "$120M", "—"]],
+    }
+
+    def test_captions_carry_no_link(self):
+        for text in (
+            x_post.flow_caption(self.FLOW),
+            x_post.momentum_caption(self.MOM),
+            x_post.weekly_recap_caption(
+                {"n": 40, "hit_50": 9, "hit_100": 4, "days": [], "date": "2026-12-04"}
+            ),
+        ):
+            self.assertNotIn("tickerdesk.io", text)
+
+    def test_replies_carry_link_and_name_the_day(self):
+        cases = {
+            "flow": self.FLOW,
+            "stockbee": self.MOM,
+            "qm": dict(self.MOM, which="qm"),
+            "levels": {"day": "2026-12-02"},
+            "earnings_week": {"week_of": "2026-11-30"},
+            "earnings_preview": {"date": "2026-12-02"},
+            "earnings_receipt": {"date": "2026-12-02"},
+            "callouts": {"day": {"n": 67, "date": "2026-12-01"}},
+            "weekly_recap": {"n": 40, "date": "2026-12-04"},
+        }
+        seen = set()
+        for kind, f in cases.items():
+            r = x_post.reply_text(kind, f)
+            self.assertIn(x_post.link(kind), r, kind)
+            self.assertRegex(r, r"(Mon|Tue|Wed|Thu|Fri|Sat|Sun) (Nov|Dec) \d", kind)
+            self.assertLessEqual(x_post.x_len(r), 280, kind)
+            seen.add(r)
+        self.assertEqual(len(seen), len(cases))  # no two replies alike
+        # same kind, another day: different text (not copypasta)
+        other = dict(self.FLOW, day="2026-12-03")
+        self.assertNotEqual(x_post.reply_text("flow", self.FLOW), x_post.reply_text("flow", other))
+
+    def test_reply_falls_back_on_missing_fields(self):
+        self.assertEqual(x_post.reply_text("callouts", {}), "Full list: " + x_post.link("callouts"))
+
+    def test_long_reply_blocks(self):
+        f = {"body": [["x"]], "date": "2026-12-02"}
+        with mock.patch.object(x_post, "_log_rows", return_value=[]):
+            blocks, _, _ = x_post.gate("earnings_week", f, "t", False, "x" * 281)
+        self.assertTrue(any("link reply too long" in b for b in blocks), blocks)
+
+
+class NearDuplicate(unittest.TestCase):
+    def _row(self, text, hours=5):
+        ts = (x_post.datetime.now(x_post.UTC) - x_post.timedelta(hours=hours)).isoformat()
+        return {"text": text, "ts": ts, "kind": "stockbee", "date": "2026-12-01"}
+
+    def test_flags_a_near_copy_but_not_new_data(self):
+        f = LinkReply.MOM
+        a = x_post.momentum_caption(f)
+        b = x_post.momentum_caption(dict(f, body=[["AAA", "$10.00", "+41%", "6%", "$1M", "—"]]))
+        fresh = x_post.momentum_caption(
+            dict(f, count=30, date="2026-12-09", body=[["CCC", "$5", "+90%", "9%", "$9M", "—"]])
+        )
+        with mock.patch.object(x_post, "_log_rows", return_value=[self._row(a)]):
+            _, _, hold = x_post.gate("stockbee", dict(f, body=[["AAA", "", "+41%"]]), b, False)
+            self.assertTrue(any("X groups near-duplicate" in r for r in hold), hold)
+            _, review, _ = x_post.gate(
+                "stockbee", dict(f, body=[["CCC", "", "+90%"]]), fresh, False
+            )
+            self.assertFalse(any("near-duplicate" in r for r in review), review)
+
+    def test_old_posts_and_hash_only_rows_are_ignored(self):
+        t = "Biggest 5-day gainers (Tue Dec 1) 12 names on the list"
+        self.assertIsNone(x_post.near_duplicate(t, [self._row(t, hours=24 * 40)]))
+        self.assertIsNone(x_post.near_duplicate(t, [{"text_sha1": "x", "ts": "2026-12-01"}]))
+
+
+class Clock:
+    """Fake time for the waiting loops: sleep() moves the clock."""
+
+    def __init__(self, t=1_000_000.0):
+        self.t = t
+
+    def __call__(self):
+        return self.t
+
+    def sleep(self, s):
+        self.t += s
+
+
+class VetoWindow(unittest.TestCase):
+    def _rec(self, clock, **kw):
+        at = x_post.datetime.fromtimestamp(clock() + 600, x_post.UTC).isoformat()
+        return {"status": "pending", "post_at": at, **kw}
+
+    def test_posts_after_the_window(self):
+        c = Clock()
+        rec = self._rec(c)
+        out, why = x_post.wait_for_veto(rec, read=lambda: (rec, True), sleep=c.sleep, clock=c)
+        self.assertEqual(why, "timeout")
+        self.assertGreaterEqual(c(), 1_000_600)
+
+    def test_reject_stops_it_and_post_now_skips_the_wait(self):
+        for status, want in (("rejected", "rejected"), ("approved", "approved")):
+            c = Clock()
+            rec = self._rec(c)
+            _, why = x_post.wait_for_veto(
+                rec, read=lambda s=status: ({"status": s}, True), sleep=c.sleep, clock=c
+            )
+            self.assertEqual(why, want)
+            self.assertLess(c(), 1_000_600)
+
+    def test_unreadable_decision_does_not_post(self):
+        c = Clock()
+        rec = self._rec(c)
+        _, why = x_post.wait_for_veto(rec, read=lambda: (None, False), sleep=c.sleep, clock=c)
+        self.assertEqual(why, "unreadable")
+
+    def test_last_look_catches_a_reject_during_the_queue(self):
+        b = {"kind": "flow", "date": "d", "text": "t", "extra": {}}
+        rec = {"mode": "veto", "status": "pending", "text": "t", "run_id": "7"}
+        with (
+            mock.patch.object(x_post, "_summary"),
+            mock.patch.object(x_post, "_save_review") as save,
+        ):
+            ok = x_post._last_look(b, dict(rec), "k", read=lambda: ({"status": "rejected"}, True))
+            self.assertFalse(ok)
+            save.assert_not_called()
+            r = dict(rec)
+            fresh = dict(rec, text="t edited")
+            with mock.patch.object(x_post, "_log_rows", return_value=[]):
+                ok = x_post._last_look(b, r, "k", read=lambda: (dict(fresh), True))
+        self.assertTrue(ok)
+        self.assertEqual((r["status"], b["text"]), ("approved", "t edited"))
+
+    def test_last_look_skipped_when_approved_by_hand(self):
+        b = {"kind": "flow", "date": "d", "text": "t", "extra": {}}
+        read = mock.Mock()
+        self.assertTrue(x_post._last_look(b, {"mode": "approve"}, None, read=read))
+        read.assert_not_called()
+
+
+class PostSpacing(unittest.TestCase):
+    """Posts go out GAP_MIN apart: X halves the score of each extra post
+    from one account in the same feed load."""
+
+    def _r2(self, keys):
+        import r2_sync
+
+        store = set(keys)
+        return store, (
+            mock.patch.object(r2_sync, "list_keys", lambda p: sorted(store)),
+            mock.patch.object(r2_sync, "put_json", lambda k, o: store.add(k)),
+            mock.patch.object(r2_sync, "delete", lambda k: store.discard(k)),
+        )
+
+    def _wait(self, keys, rows=(), run="9"):
+        c = Clock()
+        store, patches = self._r2(keys(c) if callable(keys) else keys)
+        queued = []
+        with patches[0], patches[1], patches[2]:
+            got = x_post.wait_for_turn(run, rows, queued.append, sleep=c.sleep, clock=c)
+        return got, c, store, queued
+
+    def test_free_slot_posts_now(self):
+        got, c, store, queued = self._wait([])
+        self.assertEqual(got, f"social_claims/{int(c())}_9.json")
+        self.assertIn(got, store)
+        self.assertEqual(queued, [])
+
+    def test_waits_a_gap_after_the_last_post(self):
+        gap = x_post.GAP_MIN * 60
+        got, c, _, queued = self._wait(lambda c: [f"social_claims/{int(c()) - 600}_5.json"])
+        self.assertEqual(queued, [1_000_000 - 600 + gap])
+        self.assertGreaterEqual(c(), 1_000_000 - 600 + gap)
+        self.assertTrue(got.endswith("_9.json"))
+
+    def test_post_log_counts_too(self):
+        ts = x_post.datetime.fromtimestamp(1_000_000 - 60, x_post.UTC).isoformat()
+        _, c, _, queued = self._wait([], rows=[{"ts": ts}])
+        self.assertEqual(len(queued), 1)
+
+    def test_same_moment_race_goes_to_the_earlier_claim(self):
+        # a rival claimed the same second; its run id sorts first
+        got, c, store, _ = self._wait(lambda c: [f"social_claims/{int(c())}_1.json"], run="9")
+        self.assertGreaterEqual(c(), 1_000_000 + x_post.GAP_MIN * 60)
+        self.assertTrue(got.endswith("_9.json"))
+
+    def test_too_long_a_queue_drops_the_post(self):
+        far = 1_000_000 + x_post.MAX_QUEUE_MIN * 60
+        got, c, store, _ = self._wait([f"social_claims/{far}_5.json"])
+        self.assertIsNone(got)
+        self.assertEqual(c(), 1_000_000)  # gave up without waiting
+
+    def test_schedule_slots_are_an_hour_apart(self):
+        import re
+
+        here = os.path.dirname(os.path.abspath(__file__))
+        with open(os.path.join(here, "cloudflare-worker", "worker.js"), encoding="utf-8") as fh:
+            js = fh.read()
+        table = js[js.index("const SOCIAL_SCHEDULE") :]
+        table = table[: table.index("];")]
+        slots = re.findall(r'at: "(\d\d):(\d\d)", days: \[([\d, ]+)\]', table)
+        self.assertGreaterEqual(len(slots), 9)
+        for day in range(1, 6):
+            mins = sorted(
+                int(h) * 60 + int(m)
+                for h, m, ds in slots
+                if str(day) in ds.replace(" ", "").split(",")
+            )
+            gaps = [b - a for a, b in itertools.pairwise(mins)]
+            self.assertTrue(all(g >= 60 for g in gaps), (day, mins))
 
 
 class EarningsCards(unittest.TestCase):

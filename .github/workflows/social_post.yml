@@ -8,8 +8,16 @@ name: Social Post (X)
 #           and any BLOCK/REVIEW notes to the run summary
 #   post    posts that bundle. Runs in the "social-review" environment
 #           (required reviewer: GitHub emails an Approve button) unless
-#           the repo variable SOCIAL_AUTO is "1" AND the gate raised no
-#           REVIEW flags — then it runs in "social" with no wait.
+#           the repo variable SOCIAL_AUTO is "1" AND the gate put nothing
+#           on HOLD (numbers that may be wrong, a near-repeat post). Then
+#           it runs in "social" and posts on its own
+#           SOCIAL_VETO_MIN (default 30) minutes after the Slack draft
+#           unless someone clicks Reject there.
+#
+# Every post waits until SOCIAL_GAP_MIN (default 60) minutes after the
+# previous TickerDesk post (R2 social_claims/), because X halves the score
+# of each extra post from one account in the same feed load. The site
+# link goes in a reply under the post, not in the post itself.
 #
 # Scheduled posts come from the Cloudflare worker (SOCIAL_SCHEDULE table
 # in worker.js), which dispatches this workflow with scheduled=true so
@@ -98,6 +106,7 @@ jobs:
           SOCIAL_DRY_RUN: ${{ inputs.dry_run }}
           GITHUB_TOKEN: ${{ github.token }}
           SOCIAL_AUTO: ${{ vars.SOCIAL_AUTO }}
+          SOCIAL_VETO_MIN: ${{ vars.SOCIAL_VETO_MIN }}
         run: >-
           uv run python scripts/x_post.py ${{ inputs.kind }} --dry-run
           --bundle-out post.json
@@ -116,6 +125,9 @@ jobs:
     if: ${{ !inputs.dry_run && needs.render.outputs.blocked == '0' }}
     runs-on: ubuntu-latest
     environment: ${{ (vars.SOCIAL_AUTO == '1' && needs.render.outputs.review == '0') && 'social' || 'social-review' }}
+    # Covers the veto window (30 min) + the longest post queue (180 min,
+    # x_post.MAX_QUEUE_MIN). Waiting is free: the repo is public.
+    timeout-minutes: 240
     permissions:
       contents: write
     steps:
@@ -150,6 +162,7 @@ jobs:
           X_ACCESS_TOKEN: ${{ secrets.X_ACCESS_TOKEN }}
           X_ACCESS_SECRET: ${{ secrets.X_ACCESS_SECRET }}
           SOCIAL_PAUSE: ${{ vars.SOCIAL_PAUSE }}
+          SOCIAL_GAP_MIN: ${{ vars.SOCIAL_GAP_MIN }}
         run: |
           # the bundle's card path is from the render runner; point it here
           uv run python - <<'EOF'

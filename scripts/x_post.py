@@ -20,10 +20,24 @@ what gets posted):
 Publishing gate (every run):
   BLOCK  (never posts)  empty card, stale source data on a scheduled
          run, not a trading session, identical caption already posted
-  REVIEW (needs a human) outlier numbers worth double-checking before
-         they go out under the brand — huge prints, 1000%+ peaks,
-         penny entries, 20%+ implied moves, extreme momentum. With
-         SOCIAL_AUTO != 1 every post is reviewed anyway.
+  REVIEW (shown in Slack) unusual but real numbers: huge prints, 20%+
+         priced moves, a high expected move. Posts on the timer in auto
+         mode.
+  HOLD   (needs a human) the numbers may be wrong or the post repeats a
+         recent one: 1000%+ peaks, penny entries, split-sized moves,
+         stale data on a manual run, a caption that reads almost like a
+         recent post. Waits for Approve even in auto mode.
+  With SOCIAL_AUTO != 1 every post waits for Approve.
+
+Built for how X ranks posts:
+  - the link goes in a reply under the post, not in the post: a link
+    click scores below a plain click and sends readers off X
+  - SOCIAL_AUTO=1: a draft with nothing on hold posts by itself
+    SOCIAL_VETO_MIN (30) minutes after it lands in Slack unless someone
+    rejects it
+  - posts go out at least SOCIAL_GAP_MIN (60) minutes apart: each extra
+    post from one account in the same feed load scores half. Approving
+    several drafts at once queues them instead of posting them together.
 
 Safety:
   - identity check: the credentials must belong to X_EXPECTED_HANDLE
@@ -41,6 +55,8 @@ import json
 import os
 import re
 import sys
+import time
+import urllib.parse
 from datetime import UTC, datetime, timedelta, timezone
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -63,6 +79,49 @@ EXPECTED = os.environ.get("X_EXPECTED_HANDLE", "tickerdeskio").lower()
 # approved the next morning (by ~10:15 AM); four Oct 6-7 approvals made
 # the morning after were lost to the old 12h window.
 BUNDLE_MAX_H = 14
+
+
+def _env_int(name, default):
+    try:
+        return int(os.environ.get(name) or default)
+    except ValueError:
+        return default
+
+
+# Auto mode (SOCIAL_AUTO=1): a draft with no HOLD note posts this many minutes after
+# it lands in Slack unless someone rejects it ("Post now" skips the wait).
+VETO_MIN = _env_int("SOCIAL_VETO_MIN", 30)
+# Minimum time between two TickerDesk posts. X halves the score of each
+# extra post from the same account in one feed load, so drafts approved
+# together go out one per gap instead of seconds apart (Oct 23: two posts
+# 4s apart). A post that would wait longer than MAX_QUEUE_MIN is dropped.
+GAP_MIN = _env_int("SOCIAL_GAP_MIN", 60)
+MAX_QUEUE_MIN = 180
+CLAIMS = "social_claims/"  # R2: <epoch>_<run>.json, one per post sent
+# A caption this similar (3-word shingles) to a post from the last 30
+# days needs a human look: X's spam filters group near-duplicate posts.
+# Normal day-to-day drafts of one kind scored at most 0.51 (Oct-Dec 2026).
+NEAR_DUP = 0.6
+
+
+def _plus_min(iso, minutes):
+    """ISO time `minutes` after `iso` (after now if iso is missing/bad)."""
+    try:
+        dt = datetime.fromisoformat(str(iso).replace("Z", "+00:00"))
+    except ValueError:
+        dt = datetime.now(UTC)
+    return (dt + timedelta(minutes=minutes)).isoformat(timespec="seconds")
+
+
+def _et_clock(iso):
+    """'9:15 PM ET' for an ISO time (Slack status lines)."""
+    try:
+        from zoneinfo import ZoneInfo
+
+        dt = datetime.fromisoformat(str(iso).replace("Z", "+00:00"))
+        return f"{dt.astimezone(ZoneInfo('America/New_York')):%I:%M %p}".lstrip("0") + " ET"
+    except Exception:
+        return str(iso)
 
 
 def approve_by(rendered_iso):
@@ -185,7 +244,6 @@ def callouts_caption(f):
             f"peak {_pct(day['median_peak_pct'])}, median latest close "
             f"{_pct(latest)}."
         ),
-        f"Every callout, winners and losers: {link('callouts')}",
     ]
     text = _fit(head, items, tail)
     return _tags([t["ticker"] for t in top], text)
@@ -202,7 +260,7 @@ def flow_caption(f):
     order = [b for pair in zip(calls, puts) for b in pair]
     order += [b for b in calls + puts if b not in order]
     items = [f"${b[0]}: {b[2]} ({b[4]} OI)" for b in order]
-    tail = ["", "Buy/sell side not classified: size + newness, not direction.", link("flow")]
+    tail = ["", "Buy/sell side not classified: size + newness, not direction."]
     return _fit(head, items, tail)
 
 
@@ -215,13 +273,7 @@ def earnings_week_caption(f):
     return _fit(
         head,
         items,
-        [
-            "",
-            (
-                "Card: priced move vs each stock's typical past move, "
-                f"plus 1M/YTD/1Y. {link('earnings_week')}"
-            ),
-        ],
+        ["", "Card: priced move vs each stock's typical past move, plus 1M/YTD/1Y."],
     )
 
 
@@ -249,10 +301,12 @@ def earnings_preview_caption(f):
         for n in f["names"]
         if (c := EM.priced_vs_typical(n))
     ]
+    # A real question people can answer with a call of their own: X weighs
+    # a reply about 5x a repost, and a like barely at all.
     return _fit(
         head,
         items,
-        ["", "We'll post the actual moves after they report. " + link("earnings_preview")],
+        ["", "Which one moves more than priced? We'll post the actual moves after they report."],
     )
 
 
@@ -260,11 +314,7 @@ def earnings_receipt_caption(f):
     n = len(f["body"])
     head = [f"Earnings receipts: {f['beat']} of {n} moved more than options priced.", ""]
     items = [f"${b[0]}: priced {b[2]}, moved {b[4]}" for b in f["body"]]
-    return _fit(
-        head,
-        items,
-        ["", "Every preview gets a receipt, hits and misses. " + link("earnings_receipt")],
-    )
+    return _fit(head, items, ["", "Every preview gets a receipt, hits and misses."])
 
 
 def momentum_caption(f):
@@ -279,7 +329,7 @@ def momentum_caption(f):
         f"${b[0].replace('  NEW', '')} {b[2]}" + (" (new)" if b[0].endswith("NEW") else "")
         for b in f["body"][:8]
     ]
-    return _fit(head, items, ["", f"Past strength, not picks. Full list: {link(f['which'])}"])
+    return _fit(head, items, ["", "Past strength, not picks."])
 
 
 def levels_caption(f):
@@ -310,7 +360,6 @@ def levels_caption(f):
     ]
     if f.get("check"):
         tail.append(f"{base:%a} check: " + "; ".join(f["check"]))
-    tail.append(link("levels"))
     return _fit(head, items, tail)
 
 
@@ -329,8 +378,58 @@ def weekly_recap_caption(f):
     return _fit(
         head,
         ["Best:"] + items if items else [],
-        ["", f"Peak = best exit available, not typical. Full record: {link('weekly_recap')}"],
+        ["", "Peak = best exit available, not typical."],
     )
+
+
+# ------------------------------------------------------------- replies
+# The site link goes in a reply under the post, not in the post itself:
+# in X's ranking a link click scores 0.2 (below a plain click or dwell)
+# and sends the reader off X before they reply or quote. Each reply names
+# its day so no two replies read the same (X groups repeated text as spam).
+
+
+def _d(iso):
+    return _day_label(iso) if iso else "today"
+
+
+REPLIES = {
+    "callouts": lambda f: (
+        f"All {f['day']['n']} callouts from {_d(f['day']['date'])}, "
+        f"winners and losers: {link('callouts')}"
+    ),
+    "flow": lambda f: (
+        f"Every flagged print from {_d(f.get('day'))}, calls and puts: {link('flow')}"
+    ),
+    "earnings_week": lambda f: (
+        f"Priced vs typical moves for the week of {_d(f.get('week_of'))}: {link('earnings_week')}"
+    ),
+    "earnings_preview": lambda f: (
+        f"Priced vs typical moves for every upcoming report ({_d(f.get('date'))}): "
+        f"{link('earnings_preview')}"
+    ),
+    "earnings_receipt": lambda f: (
+        f"All receipts next to their previews ({_d(f.get('date'))}): {link('earnings_receipt')}"
+    ),
+    "stockbee": lambda f: (
+        f"All {f['count']} names on the {_d(f.get('date'))} list: {link('stockbee')}"
+    ),
+    "qm": lambda f: f"All {f['count']} names on the {_d(f.get('date'))} list: {link('qm')}",
+    "levels": lambda f: f"Full SPY & QQQ roadmap for {_d(f.get('day'))}: {link('levels')}",
+    "weekly_recap": lambda f: (
+        f"All {f['n']} callouts from the week ending {_d(f.get('date'))}, "
+        f"winners and losers: {link('weekly_recap')}"
+    ),
+}
+
+
+def reply_text(kind, f):
+    """The reply that carries the site link. Never fails the render: a
+    missing field falls back to a plain link line."""
+    try:
+        return REPLIES[kind](f)
+    except KeyError, TypeError, ValueError:
+        return f"Full list: {link(kind)}"
 
 
 CAPTIONS = {
@@ -412,8 +511,39 @@ def _money(s):
     return float(m.group(1)) * {"": 1, "K": 1e3, "M": 1e6, "B": 1e9}[m.group(2)]
 
 
-def gate(kind, f, text, scheduled):
-    blocks, review = [], []
+def _shingles(text, k=3):
+    w = re.findall(r"[a-z0-9$%.+±→/-]+", text.lower())
+    return {tuple(w[i : i + k]) for i in range(max(1, len(w) - k + 1))}
+
+
+def similarity(a, b):
+    """Share of 3-word runs two captions have in common (0..1)."""
+    sa, sb = _shingles(a), _shingles(b)
+    return len(sa & sb) / max(1, len(sa | sb))
+
+
+def near_duplicate(text, rows, days=30):
+    """The most similar post from the last `days` days, if it is at least
+    NEAR_DUP alike: (score, row). Post records keep their text since
+    2026-12; older ones only have a hash and are skipped."""
+    best = None
+    for r in rows:
+        age = _age_h(r.get("ts"))
+        if not r.get("text") or age is None or age > days * 24:
+            continue
+        s = similarity(text, r["text"])
+        if s >= NEAR_DUP and (best is None or s > best[0]):
+            best = (s, r)
+    return best
+
+
+def gate(kind, f, text, scheduled, reply=""):
+    """(blocks, review, hold). blocks stop the post. review notes flag
+    something unusual but real; in auto mode the draft still posts on
+    the timer. hold notes (also listed in review) mean the numbers may
+    be wrong or the post repeats a recent one: those drafts wait for a
+    person even in auto mode."""
+    blocks, review, hold = [], [], []
     today = _now_et().date()
     try:
         import exchange_calendar as xc
@@ -456,7 +586,7 @@ def gate(kind, f, text, scheduled):
     elif kind == "earnings_preview":
         if min(n["date"] for n in f["names"]) <= t:
             stale.append("preview includes names already reporting today")
-    (blocks if scheduled else review).extend(stale)
+    (blocks if scheduled else hold).extend(stale)
 
     # outliers worth a human look before they go out under the brand
     if kind == "flow":
@@ -477,9 +607,9 @@ def gate(kind, f, text, scheduled):
         )
         for tp in tops:
             if tp["peak_pct"] >= 1000:
-                review.append(f"{tp['label']} peak {tp['peak_pct']:.0f}%")
+                hold.append(f"{tp['label']} peak {tp['peak_pct']:.0f}%")
             if tp["entry"] < 0.10:
-                review.append(
+                hold.append(
                     f"{tp['label']} entry ${tp['entry']:.2f} (penny option: % gains overstate)"
                 )
     if kind == "earnings_preview":
@@ -493,23 +623,33 @@ def gate(kind, f, text, scheduled):
     if kind == "earnings_receipt":
         for b in f["body"]:
             if abs(float(b[4].rstrip("%"))) >= 25:
-                review.append(f"{b[0]} moved {b[4]} — confirm no split/bad print")
+                hold.append(f"{b[0]} moved {b[4]} — confirm no split/bad print")
     if kind in ("stockbee", "qm"):
         for b in f["body"]:
             if float(b[2].strip("+%")) >= 300:
-                review.append(f"{b[0]} {b[2]} — confirm no split/reverse split")
+                hold.append(f"{b[0]} {b[2]} — confirm no split/reverse split")
     if kind == "levels":
         for b, pct in zip(f["body"], f["em"].values()):
             if pct and pct > 2:
                 review.append(f"{b[0]} expected move {pct}% looks high")
 
     # identical caption already posted (any kind, any date)
+    rows = _log_rows()
     h = hashlib.sha1(text.encode("utf-8")).hexdigest()
-    if any(r.get("text_sha1") == h for r in _log_rows()):
+    if any(r.get("text_sha1") == h for r in rows):
         blocks.append("identical caption already posted")
+    else:
+        dup = near_duplicate(text, rows)
+        if dup:
+            hold.append(
+                f"reads {dup[0]:.0%} like the {dup[1].get('kind')} post from "
+                f"{dup[1].get('date')} (X groups near-duplicate posts as spam)"
+            )
     if x_len(text) > 280:
         blocks.append(f"caption too long ({x_len(text)})")
-    return blocks, review
+    if x_len(reply) > 280:
+        blocks.append(f"link reply too long ({x_len(reply)})")
+    return blocks, hold + review, hold
 
 
 # ----------------------------------------------------------- posting
@@ -600,7 +740,11 @@ def review_blocks(rec, buttons, footer=None):
                 "type": "section",
                 "text": {
                     "type": "mrkdwn",
-                    "text": "*Check before approving:*\n"
+                    "text": (
+                        "*Unusual, but posting unless you reject:*\n"
+                        if rec.get("mode") == "veto"
+                        else "*Check before approving:*\n"
+                    )
                     + "\n".join(f"• {_slack_esc(m)}" for m in rec["review"]),
                 },
             }
@@ -616,6 +760,18 @@ def review_blocks(rec, buttons, footer=None):
             "text": {"type": "mrkdwn", "text": "```" + _slack_esc(rec["text"]) + "```" + edited},
         }
     )
+    if rec.get("reply"):
+        blocks.append(
+            {
+                "type": "section",
+                "text": {
+                    "type": "mrkdwn",
+                    "text": "*Reply under it, with the link:*\n```"
+                    + _slack_esc(rec["reply"])
+                    + "```",
+                },
+            }
+        )
     if rec.get("card_url"):
         blocks.append(
             {
@@ -633,7 +789,10 @@ def review_blocks(rec, buttons, footer=None):
                         "type": "button",
                         "action_id": "td_approve",
                         "style": "primary",
-                        "text": {"type": "plain_text", "text": "Approve Post"},
+                        "text": {
+                            "type": "plain_text",
+                            "text": "Post now" if rec.get("mode") == "veto" else "Approve Post",
+                        },
                         "value": rec["run_id"],
                     },
                     {
@@ -720,25 +879,34 @@ def slack_review(b, card_url):
         )
         return True
     dry = os.environ.get("SOCIAL_DRY_RUN") == "true"
-    auto = os.environ.get("SOCIAL_AUTO") == "1" and not b["review"]
+    auto = os.environ.get("SOCIAL_AUTO") == "1" and not b.get("hold") and not dry
+    post_at = None
+    if dry:
+        status, line = "dry_run", "DRY RUN (preview only, won't post)"
+    elif auto:
+        # Clean draft in auto mode: the post job waits until post_at, then
+        # posts unless the record says rejected (worker.js rejectFlow).
+        post_at = _plus_min(b.get("rendered"), VETO_MIN)
+        status, line = "pending", f"posts at {_et_clock(post_at)} unless you reject it"
+    else:
+        status = "pending"
+        line = "waiting for your approval · approve by " + approve_by(b.get("rendered"))
     rec = {
         "run_id": run,
         "kind": b["kind"],
         "date": b["date"],
         "text": b["text"],
+        "reply": b.get("reply"),
         "alt": b["alt"],
         "review": b["review"],
         "card_url": card_url,
         "run_url": _run_url(),
         "channel": channel,
-        "status": "pending" if not (dry or auto) else ("dry_run" if dry else "auto"),
-        "status_line": (
-            "DRY RUN (preview only, won't post)"
-            if dry
-            else "auto-posting (no review flags)"
-            if auto
-            else "waiting for your approval · approve by " + approve_by(b.get("rendered"))
-        ),
+        "rendered": b.get("rendered"),
+        "mode": "veto" if auto else "approve",
+        "post_at": post_at,
+        "status": status,
+        "status_line": line,
     }
     j = _slack_api(
         "chat.postMessage",
@@ -764,10 +932,11 @@ def slack_review(b, card_url):
 
 
 def supersede_older(kind, run):
-    """A newer draft of the same kind replaces older undecided ones:
-    cancel their waiting runs and mark their Slack drafts. Without this an
-    unanswered draft would sit open (GitHub keeps approvals 30 days) and
-    could be approved long after its data went stale."""
+    """A newer draft of the same kind replaces older undecided ones, and a
+    draft of any kind past BUNDLE_MAX_H is closed as expired: cancel their
+    waiting runs and mark their Slack drafts. Without this an unanswered
+    draft would sit open with live buttons (GitHub keeps approvals 30
+    days; a weekly kind is only superseded a week later)."""
     tok = os.environ.get("GITHUB_TOKEN")
     repo = os.environ.get("GITHUB_REPOSITORY")
     if not (tok and repo and os.environ.get("CLOUDFLARE_API_TOKEN")):
@@ -786,12 +955,11 @@ def supersede_older(kind, run):
             rec = r2_sync.get_json(key)
         except Exception:
             continue
-        if (
-            not rec
-            or rec.get("kind") != kind
-            or rec.get("status") != "pending"
-            or str(rec.get("run_id")) == str(run)
-        ):
+        if not rec or rec.get("status") != "pending" or str(rec.get("run_id")) == str(run):
+            continue
+        age = _age_h(rec.get("rendered")) if rec.get("rendered") else None
+        expired = age is not None and age > BUNDLE_MAX_H
+        if rec.get("kind") != kind and not expired:
             continue
         req = urllib.request.Request(
             f"https://api.github.com/repos/{repo}/actions/runs/{rec['run_id']}/cancel",
@@ -807,12 +975,16 @@ def supersede_older(kind, run):
                 r.read()
         except Exception as e:  # 409 = already finished: fine
             print(f"supersede: cancel {rec['run_id']}:", str(e)[:80])
-        rec["status"] = "superseded"
+        rec["status"] = "expired" if expired and rec.get("kind") != kind else "superseded"
         try:
             r2_sync.put_json(key, rec)
         except Exception:
             pass
-        foot = "Superseded by a newer draft · not posted"
+        foot = (
+            f"Expired: not approved within {BUNDLE_MAX_H}h · not posted"
+            if rec["status"] == "expired"
+            else "Superseded by a newer draft · not posted"
+        )
         rec["status_line"] = foot
         _slack_api(
             "chat.update",
@@ -826,36 +998,153 @@ def supersede_older(kind, run):
         print("superseded draft", rec["run_id"])
 
 
-def _review_record():
+def _read_review():
+    """(record, ok). ok is False when R2 could not be read, which is not
+    the same as "no record" (bot not set up): auto mode must not post a
+    draft it can't confirm was not rejected."""
     run = os.environ.get("GITHUB_RUN_ID")
     if not (run and os.environ.get("CLOUDFLARE_API_TOKEN")):
-        return None
+        return None, True
     try:
         import r2_sync
 
-        return r2_sync.get_json(REVIEW_KEY.format(run=run))
+        return r2_sync.get_json(REVIEW_KEY.format(run=run)), True
     except Exception as e:
         print("review record unavailable:", str(e)[:120])
+        return None, False
+
+
+def _review_record():
+    return _read_review()[0]
+
+
+def _save_review(rec):
+    try:
+        import r2_sync
+
+        r2_sync.put_json(REVIEW_KEY.format(run=rec["run_id"]), rec)
+    except Exception as e:
+        print("review record not saved:", str(e)[:120])
+
+
+def _review_update(rec, footer, buttons=False):
+    if rec and rec.get("ts"):
+        _slack_api(
+            "chat.update",
+            {
+                "channel": rec["channel"],
+                "ts": rec["ts"],
+                "text": footer,
+                "blocks": review_blocks(rec, buttons, footer),
+            },
+        )
+
+
+def _review_done(rec, footer, thread_text, status=None):
+    """After the post job: close out the Slack draft + reply in thread.
+    `status` is saved to the record so later clicks get "Already ..."."""
+    if not rec:
+        return
+    rec["status_line"] = footer
+    if status and rec.get("run_id"):
+        rec["status"] = status
+        _save_review(rec)
+    if not rec.get("ts"):
+        return
+    _review_update(rec, footer)
+    if thread_text:
+        _slack_api(
+            "chat.postMessage",
+            {"channel": rec["channel"], "thread_ts": rec["ts"], "text": thread_text},
+        )
+
+
+def _ts(iso):
+    try:
+        return datetime.fromisoformat(str(iso).replace("Z", "+00:00")).timestamp()
+    except ValueError:
         return None
 
 
-def _review_done(rec, footer, thread_text):
-    """After the post job: close out the Slack draft + reply in thread."""
-    if not rec or not rec.get("ts"):
-        return
-    rec["status_line"] = footer
-    _slack_api(
-        "chat.update",
-        {
-            "channel": rec["channel"],
-            "ts": rec["ts"],
-            "text": footer,
-            "blocks": review_blocks(rec, False, footer),
-        },
-    )
-    _slack_api(
-        "chat.postMessage", {"channel": rec["channel"], "thread_ts": rec["ts"], "text": thread_text}
-    )
+def wait_for_veto(rec, read=_read_review, sleep=time.sleep, clock=time.time):
+    """Auto mode: hold a clean draft until rec['post_at'] so the reviewer
+    can reject it in Slack. Returns (record, outcome): "approved" ("Post
+    now" clicked), "timeout" (window over, no objection), a final status
+    ("rejected", "superseded", "expired"), or "unreadable" (R2 down at
+    the deadline: don't post)."""
+    deadline = _ts(rec.get("post_at")) or clock()
+    ok = True
+    while True:
+        st = rec.get("status")
+        if st == "approved":
+            return rec, "approved"
+        if st not in ("pending", None):
+            return rec, st
+        if clock() >= deadline:
+            return rec, ("timeout" if ok else "unreadable")
+        sleep(max(1, min(30, deadline - clock())))
+        fresh, ok = read()
+        if fresh:
+            rec = fresh
+
+
+def _claims(r2, run, now, gap_s):
+    """Posts sent (or about to be) by other runs, as (epoch, run), from
+    R2 social_claims/<epoch>_<run>.json. Prunes claims older than a day."""
+    out = []
+    for key in r2.list_keys(CLAIMS):
+        m = re.match(re.escape(CLAIMS) + r"(\d+)_([\w-]+)\.json$", key)
+        if not m:
+            continue
+        at, who = int(m.group(1)), m.group(2)
+        if now - at > 86400:
+            r2.delete(key)
+        elif who != str(run):
+            out.append((at, who))
+    return out
+
+
+def wait_for_turn(run, rows=(), on_queue=None, sleep=time.sleep, clock=time.time):
+    """Keep TickerDesk posts GAP_MIN apart. The last post time comes from
+    claims in R2 (written just before each post) and the post log. Two
+    jobs approved together both write a claim and re-read: the earlier
+    (time, run) goes first, the other waits a gap. Returns the claim key
+    to post under, or None if the wait would pass MAX_QUEUE_MIN."""
+    import r2_sync
+
+    gap = GAP_MIN * 60
+    start = clock()
+    logged = [t for t in (_ts(r.get("ts")) for r in rows) if t]
+    while True:
+        now = clock()
+        others = _claims(r2_sync, run, now, gap)
+        busy = max([at for at, _ in others] + logged, default=None)
+        if busy is None or now - busy >= gap:
+            mine = f"{CLAIMS}{int(now)}_{run}.json"
+            r2_sync.put_json(mine, {"run": str(run), "at": int(now)})
+            rivals = _claims(r2_sync, run, now, gap)
+            if not any(
+                abs(at - int(now)) < gap and (at, who) < (int(now), str(run)) for at, who in rivals
+            ):
+                return mine
+            r2_sync.delete(mine)  # lost a same-moment race: wait behind it
+            continue
+        go_at = busy + gap
+        if go_at - start > MAX_QUEUE_MIN * 60:
+            return None
+        if on_queue:
+            on_queue(go_at)
+            on_queue = None
+        sleep(max(1, min(60, go_at - now)))
+
+
+def founder_links(url, tid):
+    """Slack links that open X's composer from the reviewer's own account:
+    X discounts reach outside the follower graph, and a reply between
+    accounts that follow each other gets the biggest bonus in its ranking."""
+    reply = f"https://x.com/intent/tweet?in_reply_to={tid}"
+    quote = "https://x.com/intent/tweet?url=" + urllib.parse.quote(url, safe="")
+    return f"<{reply}|Reply from your account> · <{quote}|Quote it>"
 
 
 def slack_preview(b, card_url):
@@ -879,7 +1168,7 @@ def slack_preview(b, card_url):
     else:
         if os.environ.get("SOCIAL_DRY_RUN") == "true":
             status = "DRY RUN (preview only, won't post)"
-        elif os.environ.get("SOCIAL_AUTO") == "1" and not b["review"]:
+        elif os.environ.get("SOCIAL_AUTO") == "1" and not b.get("hold"):
             status = "auto-posting (no review flags)"
         else:
             status = "waiting for your approval"
@@ -902,6 +1191,18 @@ def slack_preview(b, card_url):
                 "text": {"type": "mrkdwn", "text": "```" + _slack_esc(b["text"]) + "```"},
             }
         )
+        if b.get("reply"):
+            blocks.append(
+                {
+                    "type": "section",
+                    "text": {
+                        "type": "mrkdwn",
+                        "text": "*Reply under it, with the link:*\n```"
+                        + _slack_esc(b["reply"])
+                        + "```",
+                    },
+                }
+            )
         if card_url:
             blocks.append({"type": "image", "image_url": card_url, "alt_text": b["alt"][:1900]})
     blocks.append(
@@ -923,15 +1224,18 @@ def render(a):
     path, alt, facts = KINDS[a.kind](a)
     date = _post_date(a.kind, facts)
     text = limit_cashtags(CAPTIONS[a.kind](facts))
-    blocks, review = gate(a.kind, facts, text, a.scheduled)
+    reply = reply_text(a.kind, facts)
+    blocks, review, hold = gate(a.kind, facts, text, a.scheduled, reply)
     return {
         "kind": a.kind,
         "date": date,
         "card": path,
         "alt": alt,
         "text": text,
+        "reply": reply,
         "blocks": blocks,
         "review": review,
+        "hold": hold,
         "extra": _log_extra(a.kind, facts),
         "rendered": datetime.now(UTC).isoformat(timespec="seconds"),
     }
@@ -958,35 +1262,29 @@ def main():
     if a.bundle:
         with open(a.bundle, encoding="utf-8") as f:
             b = json.load(f)
-        age = _age_h(b["rendered"])
         review = _review_record()
-        if age is not None and age > BUNDLE_MAX_H:
-            # A skip, not a failure: the Slack draft is marked expired and
-            # the run summary says why. (It used to exit 1 and page.)
-            why = f"approved {age:.1f}h after render; drafts expire after {BUNDLE_MAX_H}h"
-            _review_done(
-                review,
-                "Expired: not posted (" + why + ")",
-                "Too old to post: " + why + ". A fresh draft comes with the next scheduled slot.",
-            )
-            print("not posting:", why)
-            _summary(f"### {b['kind']} · {b['date']}: expired\n\n{why}")
-            return
-        if review and review.get("text") and review["text"] != b["text"]:
-            # Caption edited in Slack: post the edited text, but it must
-            # still pass the checks that depend on the text itself.
-            n = x_len(review["text"])
-            dup = hashlib.sha1(review["text"].encode("utf-8")).hexdigest()
-            if n > 280 or any(r.get("text_sha1") == dup for r in _log_rows()):
+        if review and review.get("mode") == "veto" and review.get("status") == "pending":
+            print(f"auto mode: posts at {review.get('post_at')} unless rejected in Slack")
+            review, outcome = wait_for_veto(review)
+            if outcome not in ("approved", "timeout"):
                 why = (
-                    f"edited caption is {n}/280" if n > 280 else "edited caption was already posted"
+                    "couldn't read the Slack decision, so not posting"
+                    if outcome == "unreadable"
+                    else f"draft {outcome} in Slack"
                 )
-                _review_done(review, f"Not posted: {why}", f"Not posted: {why}.")
-                sys.exit("edited caption rejected: " + why)
-            print("using caption edited in Slack")
-            review["text"] = limit_cashtags(review["text"])
-            b["text"] = review["text"]
-            b["extra"]["edited_in_slack"] = True
+                print("not posting:", why)
+                _summary(f"### {b['kind']} · {b['date']}: not posted\n\n{why}")
+                if outcome == "unreadable":
+                    _review_done(review, f"Not posted: {why}", None, status="failed")
+                return
+            # Still "pending" on purpose: Reject keeps working while the
+            # post waits its turn (_last_look reads it again before posting).
+        if _expired(b, review):
+            return
+        why = _use_edit(b, review)
+        if why:
+            _review_done(review, f"Not posted: {why}", f"Not posted: {why}.", status="failed")
+            sys.exit("edited caption rejected: " + why)
     else:
         if not a.kind:
             ap.error("kind is required unless --bundle is given")
@@ -1004,6 +1302,8 @@ def main():
             return
     print("card:", b["card"])
     print("caption (%d chars as X counts):\n%s\n" % (x_len(b["text"]), b["text"]))
+    if b.get("reply"):
+        print("reply:", b["reply"])
     for m in b["blocks"]:
         print("BLOCK:", m)
     for m in b["review"]:
@@ -1011,10 +1311,13 @@ def main():
     if a.bundle_out:
         with open(a.bundle_out, "w", encoding="utf-8") as f:
             json.dump(b, f, indent=1)
-        _gh_out(blocked="1" if b["blocks"] else "0", review="1" if b["review"] else "0")
+        # review=1 sends the post job to the approval environment (auto
+        # mode only skips it for drafts with nothing on hold)
+        _gh_out(blocked="1" if b["blocks"] else "0", review="1" if b.get("hold") else "0")
         card_url = None if b["blocks"] else _card_url(b["card"])
         _summary(
             f"### {b['kind']} · {b['date']}\n\n```\n{b['text']}\n```\n"
+            + (f"\nReply with the link: `{b['reply']}`\n" if b.get("reply") else "")
             + "".join(f"\n- **BLOCK** {m}" for m in b["blocks"])
             + "".join(f"\n- **REVIEW** {m}" for m in b["review"])
             + (f"\n\n![card]({card_url})" if card_url else "")
@@ -1045,6 +1348,13 @@ def main():
     if a.dry_run:
         print("dry run — identity OK, nothing posted.")
         return
+    claim = None
+    if a.bundle:
+        claim = _take_turn(b, review)
+        if claim is False or _expired(b, review) or not _last_look(b, review, claim):
+            if claim:
+                _drop_claim(claim)
+            return
 
     media = api.media_upload(filename=b["card"])
     try:
@@ -1063,15 +1373,27 @@ def main():
             body = e.response.text[:600]
         except Exception:
             pass
+        if claim:
+            _drop_claim(claim)  # nothing went out: don't hold the next post back
         if a.bundle:
             _review_done(
                 review,
                 "X refused the post",
                 f"X refused the post: HTTP {e.response.status_code} {body[:300]}",
+                status="failed",
             )
         sys.exit(f"X refused the post: HTTP {e.response.status_code} {body}")
     tid = resp.data["id"]
     url = f"https://x.com/{me.username}/status/{tid}"
+    # The site link goes in a reply under the post (see REPLIES). Best
+    # effort: the post is already up, so a failed reply is only reported.
+    reply_id = None
+    if b.get("reply"):
+        try:
+            r = client.create_tweet(text=b["reply"], in_reply_to_tweet_id=tid, user_auth=True)
+            reply_id = r.data["id"]
+        except Exception as e:
+            print("link reply failed:", str(e)[:200])
     ts = datetime.now(UTC).isoformat(timespec="seconds")
     os.makedirs(SOCIAL_POSTS, exist_ok=True)
     rec = os.path.join(SOCIAL_POSTS, f"{ts[:19].replace(':', '')}_{b['kind']}_{tid}.json")
@@ -1085,6 +1407,10 @@ def main():
                 "url": url,
                 "handle": me.username,
                 "text_sha1": hashlib.sha1(b["text"].encode("utf-8")).hexdigest(),
+                # kept for the near-duplicate check (gate)
+                "text": b["text"],
+                "reply": b.get("reply"),
+                "reply_id": reply_id,
                 # pyrefly: ignore[invalid-argument]  bundle['extra'] is always a dict (built in render)
                 **b["extra"],
             },
@@ -1092,7 +1418,126 @@ def main():
         )
     print("POSTED:", url)
     if a.bundle:
-        _review_done(review, f"Posted to X · <{url}|view post>", f"Posted: {url}")
+        missed = (
+            f"\nThe link reply didn't go out. Add it by hand: {b['reply']}"
+            if b.get("reply") and not reply_id
+            else ""
+        )
+        _review_done(
+            review,
+            f"Posted to X · <{url}|view post>",
+            f"Posted: {url}{missed}\nGive it a head start from your own account: "
+            f"{founder_links(url, tid)}. In X's ranking a reply or quote counts about "
+            "5x a repost; a like barely counts.",
+            status="posted",
+        )
+
+
+def _expired(b, review):
+    """Skip (not fail) a bundle older than BUNDLE_MAX_H: mark the Slack
+    draft expired and say why in the run summary."""
+    age = _age_h(b["rendered"])
+    if age is None or age <= BUNDLE_MAX_H:
+        return False
+    why = f"{age:.1f}h after render; drafts expire after {BUNDLE_MAX_H}h"
+    _review_done(
+        review,
+        "Expired: not posted (" + why + ")",
+        "Too old to post: " + why + ". A fresh draft comes with the next scheduled slot.",
+        status="expired",
+    )
+    print("not posting:", why)
+    _summary(f"### {b['kind']} · {b['date']}: expired\n\n{why}")
+    return True
+
+
+def _use_edit(b, review):
+    """Caption edited in Slack: post the edited text, but it must still
+    pass the checks that depend on the text itself. Returns why the edit
+    can't be used, or None (edit applied to the bundle, or no edit)."""
+    if not (review and review.get("text") and review["text"] != b["text"]):
+        return None
+    n = x_len(review["text"])
+    dup = hashlib.sha1(review["text"].encode("utf-8")).hexdigest()
+    if n > 280:
+        return f"edited caption is {n}/280"
+    if any(r.get("text_sha1") == dup for r in _log_rows()):
+        return "edited caption was already posted"
+    print("using caption edited in Slack")
+    review["text"] = limit_cashtags(review["text"])
+    b["text"] = review["text"]
+    b["extra"]["edited_in_slack"] = True
+    return None
+
+
+def _last_look(b, review, claim, read=_read_review):
+    """Auto mode: the draft stays rejectable (and editable) while it waits
+    its turn, so read the Slack decision once more right before posting.
+    Then mark it approved so later clicks get "Already approved"."""
+    if not (review and review.get("mode") == "veto"):
+        return True
+    fresh, ok = read()
+    st = (fresh or {}).get("status")
+    if not ok or st not in (None, "pending", "approved"):
+        why = "couldn't read the Slack decision" if not ok else f"draft {st} in Slack"
+        print("not posting:", why)
+        _summary(f"### {b['kind']} · {b['date']}: not posted\n\n{why}")
+        if not ok:
+            _review_done(review, f"Not posted: {why}", None, status="failed")
+        return False
+    if fresh:
+        review.clear()
+        review.update(fresh)
+    why = _use_edit(b, review)
+    if why:
+        _review_done(review, f"Not posted: {why}", f"Not posted: {why}.", status="failed")
+        return False
+    review["status"] = "approved"
+    _save_review(review)
+    return True
+
+
+def _take_turn(b, review):
+    """Wait for this post's turn (GAP_MIN after the previous one). Returns
+    the R2 claim key, None when spacing is unavailable (post anyway), or
+    False when the queue is too long (not posted)."""
+    run = os.environ.get("GITHUB_RUN_ID")
+    if not (run and os.environ.get("CLOUDFLARE_API_TOKEN")):
+        return None
+
+    veto = bool(review and review.get("mode") == "veto")
+
+    def queued(go_at):
+        line = (
+            f"Queued: goes out at {_et_clock(datetime.fromtimestamp(go_at, UTC).isoformat())}, "
+            f"{GAP_MIN} min after the previous post" + (". Reject still stops it" if veto else "")
+        )
+        print(line)
+        if review:
+            review["status_line"] = line
+            # Slack only: saving the record here could undo a Reject click
+            _review_update(review, line, buttons=veto)
+
+    try:
+        claim = wait_for_turn(run, _log_rows(), on_queue=queued)
+    except Exception as e:
+        print("post spacing unavailable, posting now:", str(e)[:120])
+        return None
+    if claim is None:
+        why = f"more than {MAX_QUEUE_MIN} min of posts were queued ahead of it"
+        _review_done(review, f"Not posted: {why}", f"Not posted: {why}.", status="dropped")
+        _summary(f"### {b['kind']} · {b['date']}: not posted\n\n{why}")
+        return False
+    return claim
+
+
+def _drop_claim(key):
+    try:
+        import r2_sync
+
+        r2_sync.delete(key)
+    except Exception:
+        pass
 
 
 if __name__ == "__main__":
