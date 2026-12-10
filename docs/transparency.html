@@ -57,17 +57,17 @@
   </div>
 
   <h1>Does options flow actually work?</h1>
-  <p class="sub">Numbers as of December 9, 2026 &middot; rebuilt from the live data every weeknight &middot; the <a href="/#uoa">live Performance dashboard</a> updates more often &middot; every figure is self-graded against real closing prices, never estimated</p>
+  <p class="sub">Numbers as of December 10, 2026 &middot; rebuilt from the live data every weeknight &middot; the <a href="/#uoa">live Performance dashboard</a> updates more often &middot; every figure is self-graded against real closing prices, never estimated</p>
 
   <p>Most options-flow products show you the winners. We log <b>every</b> alert our scanner publishes (35,771 so far), wait for real market closes, and grade all of them. Wins, losses, and the cohorts that turned out to be noise. One alert is a contract's first flag of the day; repeat scans of the same contract are folded in. Results measure the underlying stock against SPY, in the flow's direction (a bought put counts as a bet on the stock falling), not option P&amp;L.</p>
 
   <h2>The headline, honestly</h2>
-  <div class="stat-grid"><div class="stat"><b>35,771</b><span>alerts tracked since May 18, 2026</span></div><div class="stat"><b>22,311</b><span>matured &amp; graded at the +5-day horizon</span></div><div class="stat"><b>&minus;0.29%</b><span>average +5d excess return vs SPY, in the flow's direction &middot; 95% range &minus;0.57% to &minus;0.02%</span></div><div class="stat"><b>48%</b><span>win rate &middot; winners average +7.08%, losers &minus;7.09% &middot; profit factor 0.92</span></div></div>
+  <div class="stat-grid"><div class="stat"><b>35,771</b><span>alerts tracked since May 18, 2026</span></div><div class="stat"><b>22,311</b><span>matured &amp; graded at the +5-day horizon</span></div><div class="stat"><b>&minus;0.29%</b><span>average +5d excess return vs SPY, in the flow's direction &middot; 95% range &minus;0.57% to &minus;0.02%</span></div><div class="stat"><b>48%</b><span>win rate &middot; winners average +7.09%, losers &minus;7.08% &middot; profit factor 0.92</span></div></div>
   <p><b>Translation: buying every flow signal blindly has lost slightly against the market.</b> We publish that because it's true, and because it's the honest baseline for the cohort numbers below.</p>
 
   <h2>By cohort</h2>
   <p>The signal isn't "flow good." The question is <i>which</i> flow, and whether the difference is bigger than the noise. Each row is the +5-day stock move vs SPY in the flow's direction, with its 95% range. A range that includes zero means we can't tell the result apart from luck.</p>
-  <table><tr><th>Cohort</th><th>Win rate</th><th>Avg +5d vs SPY</th><th>95% range</th><th>Read</th><th>n</th></tr><tr><td>Golden sweeps ($1M+ buy-side sweeps)</td><td>47%</td><td>&minus;0.57%</td><td>&minus;1.21% to +0.07%</td><td>not distinguishable from zero</td><td>2,570</td></tr><tr><td>Flow into earnings</td><td>48%</td><td>&minus;0.07%</td><td>&minus;0.58% to +0.43%</td><td>not distinguishable from zero</td><td>5,101</td></tr><tr><td>Expiries 15&ndash;90 days out</td><td>49%</td><td>+0.01%</td><td>&minus;0.31% to +0.32%</td><td>not distinguishable from zero</td><td>5,183</td></tr><tr><td>Expiries 3&ndash;12 months out</td><td>49%</td><td>&minus;0.21%</td><td>&minus;0.70% to +0.28%</td><td>not distinguishable from zero</td><td>1,935</td></tr><tr><td>Repeat buyers</td><td>49%</td><td>&minus;0.21%</td><td>&minus;0.86% to +0.45%</td><td>not distinguishable from zero</td><td>1,983</td></tr><tr><td>Top-scored alerts (score 80+)</td><td>47%</td><td>&minus;0.36%</td><td>&minus;1.73% to +1.02%</td><td>not distinguishable from zero</td><td>295</td></tr></table>
+  <table><tr><th>Cohort</th><th>Win rate</th><th>Avg +5d vs SPY</th><th>95% range</th><th>Read</th><th>n</th></tr><tr><td>Golden sweeps ($1M+ buy-side sweeps)</td><td>47%</td><td>&minus;0.57%</td><td>&minus;1.21% to +0.07%</td><td>not distinguishable from zero</td><td>2,570</td></tr><tr><td>Flow into earnings</td><td>48%</td><td>&minus;0.07%</td><td>&minus;0.58% to +0.43%</td><td>not distinguishable from zero</td><td>5,101</td></tr><tr><td>Expiries 15&ndash;90 days out</td><td>49%</td><td>+0.01%</td><td>&minus;0.31% to +0.32%</td><td>not distinguishable from zero</td><td>5,183</td></tr><tr><td>Expiries 3&ndash;12 months out</td><td>49%</td><td>&minus;0.21%</td><td>&minus;0.70% to +0.28%</td><td>not distinguishable from zero</td><td>1,935</td></tr><tr><td>Repeat buyers</td><td>49%</td><td>&minus;0.21%</td><td>&minus;0.86% to +0.45%</td><td>not distinguishable from zero</td><td>1,983</td></tr><tr><td>Top-scored alerts (score 80+)</td><td>47%</td><td>&minus;0.35%</td><td>&minus;1.72% to +1.02%</td><td>not distinguishable from zero</td><td>295</td></tr></table>
 
   <h2>Does the flow itself add anything?</h2>
   <p>Part of any result is simply how the flagged stocks drifted that week. Our research engine splits each book into that drift and the part the flow's direction adds on top:</p>
@@ -83,7 +83,7 @@
     <li>Returns are graded against real closing prices at +1/+3/+5/+10/+20 days, benchmarked against SPY.</li>
     <li>Next-day open-interest checks tell us whether open interest rose, which is consistent with new positions staying open (it can't prove a specific trade was held).</li>
     <li>Cohort statistics wait for a minimum sample and ship with 95% ranges. Below the minimum they say "accruing", never a made-up number.</li>
-    <li>A nightly calibration check compares trained expectations with the live tape and publishes the drift, currently &minus;19 to &minus;1 points depending on score band.</li>
+    <li>A nightly calibration check compares trained expectations with the live tape and publishes the drift, currently &minus;19 to &minus;2 points depending on score band.</li>
   </ul>
 
   <div class="note">
