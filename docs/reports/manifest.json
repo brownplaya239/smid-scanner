@@ -1,5 +1,5 @@
 {
-  "generated": "2026-12-17T01:38:35+00:00",
+  "generated": "2026-12-17T01:55:28+00:00",
   "reports": {
     "smid-scanner": [
       {
@@ -131,6 +131,10 @@
     ],
     "qm-monthly": [
       {
+        "file": "qm_monthly_2026-12-16_2052.pdf",
+        "label": "Dec 16, 2026  -  8:52 PM ET"
+      },
+      {
         "file": "qm_monthly_2026-12-16_1646.pdf",
         "label": "Dec 16, 2026  -  4:46 PM ET"
       },
@@ -165,13 +169,13 @@
       {
         "file": "qm_monthly_2026-12-10_1646.pdf",
         "label": "Dec 10, 2026  -  4:46 PM ET"
-      },
-      {
-        "file": "qm_monthly_2026-12-10_0453.pdf",
-        "label": "Dec 10, 2026  -  4:53 AM ET"
       }
     ],
     "stockbee-weekly": [
+      {
+        "file": "stockbee_weekly_2026-12-16_2052.pdf",
+        "label": "Dec 16, 2026  -  8:52 PM ET"
+      },
       {
         "file": "stockbee_weekly_2026-12-16_1646.pdf",
         "label": "Dec 16, 2026  -  4:46 PM ET"
@@ -207,10 +211,6 @@
       {
         "file": "stockbee_weekly_2026-12-10_1646.pdf",
         "label": "Dec 10, 2026  -  4:46 PM ET"
-      },
-      {
-        "file": "stockbee_weekly_2026-12-10_0453.pdf",
-        "label": "Dec 10, 2026  -  4:53 AM ET"
       }
     ],
     "adhoc": [
