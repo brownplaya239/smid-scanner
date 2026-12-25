@@ -57,7 +57,7 @@
   </div>
 
   <h1>Does options flow actually work?</h1>
-  <p class="sub">Numbers as of December 24, 2026 &middot; rebuilt from the live data every weeknight &middot; the <a href="/#uoa">live Performance dashboard</a> updates more often &middot; every figure is self-graded against real closing prices, never estimated</p>
+  <p class="sub">Numbers as of December 25, 2026 &middot; rebuilt from the live data every weeknight &middot; the <a href="/#uoa">live Performance dashboard</a> updates more often &middot; every figure is self-graded against real closing prices, never estimated</p>
 
   <p>Most options-flow products show you the winners. We log <b>every</b> alert our scanner publishes (36,948 so far), wait for real market closes, and grade all of them. Wins, losses, and the cohorts that turned out to be noise. One alert is a contract's first flag of the day; repeat scans of the same contract are folded in. Results measure the underlying stock against SPY, in the flow's direction (a bought put counts as a bet on the stock falling), not option P&amp;L.</p>
 
@@ -75,7 +75,7 @@
   <p>So when put buyers look right, it is mostly because the stocks they were flagged on drifted down anyway, not because the puts predicted it.</p>
 
   <h2>What we've found doesn't work</h2>
-  <ul><li><b>Our score barely ranks.</b> The rank correlation (IC) between our trade score and the result is 0.006 across 23,275 alerts; we treat 0.05 or more as meaningful. The top tenth of scores beat the bottom tenth by 0.20 points. We use the score as an admission filter, not a ranking.</li><li><b>Holding longer makes it worse.</b> Average excess vs SPY: +5d &minus;0.27% (not distinguishable from zero); +10d &minus;0.67% (measurably negative); +20d &minus;1.41% (measurably negative).</li><li><b>Most ideas fail.</b> Our hypothesis lab has tested 198 feature combinations against later, out-of-sample data. 3 survived and 195 are in the graveyard. After correcting for testing so many, 0 still pass. Survivors are candidates for review, not proven signals. (Lab last run December 24, 2026.)</li><li><b>Momentum lists fade.</b> Names on the QM Monthly and Stockbee Weekly lists won 43% of the time with a &minus;1.79% average over the next 5 sessions (1,837 graded).</li></ul>
+  <ul><li><b>Our score barely ranks.</b> The rank correlation (IC) between our trade score and the result is 0.006 across 23,275 alerts; we treat 0.05 or more as meaningful. The top tenth of scores beat the bottom tenth by 0.20 points. We use the score as an admission filter, not a ranking.</li><li><b>Holding longer makes it worse.</b> Average excess vs SPY: +5d &minus;0.27% (not distinguishable from zero); +10d &minus;0.67% (measurably negative); +20d &minus;1.41% (measurably negative).</li><li><b>Most ideas fail.</b> Our hypothesis lab has tested 198 feature combinations against later, out-of-sample data. 3 survived and 195 are in the graveyard. After correcting for testing so many, 0 still pass. Survivors are candidates for review, not proven signals. (Lab last run December 25, 2026.)</li><li><b>Momentum lists fade.</b> Names on the QM Monthly and Stockbee Weekly lists won 43% of the time with a &minus;1.79% average over the next 5 sessions (1,837 graded).</li></ul>
 
   <h2>How the grading works</h2>
   <ul>
@@ -83,7 +83,7 @@
     <li>Returns are graded against real closing prices at +1/+3/+5/+10/+20 days, benchmarked against SPY.</li>
     <li>Next-day open-interest checks tell us whether open interest rose, which is consistent with new positions staying open (it can't prove a specific trade was held).</li>
     <li>Cohort statistics wait for a minimum sample and ship with 95% ranges. Below the minimum they say "accruing", never a made-up number.</li>
-    <li>A nightly calibration check compares trained expectations with the live tape and publishes the drift, currently +1 points depending on score band.</li>
+    <li>A nightly calibration check compares trained expectations with the live tape and publishes the drift, currently +0 to +1 points depending on score band.</li>
   </ul>
 
   <div class="note">
